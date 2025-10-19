@@ -1,0 +1,86 @@
+services:
+  # DynamoDB Local
+  dynamodb:
+    image: amazon/dynamodb-local:latest
+    container_name: catalog-dynamodb
+    ports:
+      - "8000:8000"
+    command: "-jar DynamoDBLocal.jar -sharedDb -inMemory"
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 2 bash -c '</dev/tcp/localhost/8000' || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    networks:
+      - catalog-network
+
+  # DynamoDB Admin (Optional web UI)
+  dynamodb-admin:
+    image: aaronshaf/dynamodb-admin:latest
+    container_name: catalog-dynamodb-admin
+    ports:
+      - "8001:8001"
+    environment:
+      - DYNAMO_ENDPOINT=http://dynamodb:8000
+      - AWS_REGION=us-east-1
+      - AWS_ACCESS_KEY_ID=local
+      - AWS_SECRET_ACCESS_KEY=local
+    depends_on:
+      dynamodb:
+        condition: service_healthy
+    networks:
+      - catalog-network
+
+  # DynamoDB Table Initialization
+  dynamodb-init:
+    image: amazon/aws-cli:latest
+    container_name: catalog-dynamodb-init
+    environment:
+      - AWS_ACCESS_KEY_ID=local
+      - AWS_SECRET_ACCESS_KEY=local
+      - AWS_DEFAULT_REGION=us-east-1
+    volumes:
+      - ./scripts:/scripts
+    entrypoint: /scripts/init-dynamodb.sh
+    depends_on:
+      dynamodb:
+        condition: service_healthy
+    networks:
+      - catalog-network
+
+  # NestJS Application
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: catalog-api
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=development
+      - PORT=3000
+      - AWS_REGION=us-east-1
+      - AWS_ACCESS_KEY_ID=local
+      - AWS_SECRET_ACCESS_KEY=local
+      - DYNAMODB_ENDPOINT=http://dynamodb:8000
+      - CATALOG_TABLE_NAME=CatalogItems
+      - OPENAI_API_KEY={insert_your_openai_api_key_here}
+    depends_on:
+      dynamodb:
+        condition: service_healthy
+      dynamodb-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000/', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)})"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    networks:
+      - catalog-network
+    restart: unless-stopped
+
+networks:
+  catalog-network:
+    driver: bridge
